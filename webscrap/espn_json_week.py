@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import requests
@@ -474,18 +475,22 @@ def summary_to_game(summary: dict[str, Any]) -> dict[str, Any]:
     return game
 
 
-def list_scoreboard_events(
-    year: int, seasontype: int, week: int
-) -> list[dict[str, Any]]:
-    data = fetch_json(
-        SCOREBOARD_URL,
-        params={"year": year, "seasontype": seasontype, "week": week},
-    )
-    events = []
+# scrape_week playoff week number → ESPN postseason calendar entry value
+PLAYOFF_WEEK_TO_CALENDAR_VALUE = {
+    1: "1",  # Wild Card
+    2: "2",  # Divisional
+    3: "3",  # Conference
+    5: "4",  # Super Bowl (week 4 is Pro Bowl / skipped)
+}
+
+
+def parse_scoreboard_events(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize scoreboard JSON events into our compact event dicts."""
+    events: list[dict[str, Any]] = []
     for event in data.get("events") or []:
         competition = (event.get("competitions") or [{}])[0]
         competitors = competition.get("competitors") or []
-        teams = {}
+        teams: dict[str, Any] = {}
         for competitor in competitors:
             nick = team_nickname(competitor.get("team"))
             teams[competitor.get("homeAway", "?")] = {
@@ -499,10 +504,297 @@ def list_scoreboard_events(
                 "shortName": event.get("shortName"),
                 "name": event.get("name"),
                 "status": status,
+                "date": (event.get("date") or "")[:10],
                 "teams": teams,
             }
         )
     return events
+
+
+def list_scoreboard_events(
+    year: int, seasontype: int, week: int
+) -> list[dict[str, Any]]:
+    data = fetch_json(
+        SCOREBOARD_URL,
+        params={"year": year, "seasontype": seasontype, "week": week},
+    )
+    return parse_scoreboard_events(data)
+
+
+def _team_names(event: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for side in ("home", "away"):
+        name = (event.get("teams") or {}).get(side, {}).get("name")
+        if name:
+            names.append(str(name))
+    short = event.get("shortName") or ""
+    name = event.get("name") or ""
+    return names + [short, name]
+
+
+def event_is_tbd(event: dict[str, Any]) -> bool:
+    """True if the event is a placeholder with TBD teams."""
+    blob = " ".join(_team_names(event)).upper()
+    if "TBD" in blob:
+        return True
+    teams = event.get("teams") or {}
+    names = [
+        (teams.get("home") or {}).get("name"),
+        (teams.get("away") or {}).get("name"),
+    ]
+    real = [n for n in names if n and str(n).upper() != "TBD" and str(n) != "Unknown"]
+    return len(real) < 2
+
+
+def events_are_usable(events: list[dict[str, Any]], seasontype: int) -> bool:
+    """
+    Regular season: any non-empty list is usable.
+    Playoffs: unusable if empty, all TBD, or every game is still scheduled placeholders.
+    """
+    if seasontype != 3:
+        return bool(events)
+    if not events:
+        return False
+    if all(event_is_tbd(e) for e in events):
+        return False
+    # If every non-TBD-looking event is still scheduled AND any TBD exists, treat as unusable
+    if any(event_is_tbd(e) for e in events):
+        return False
+    return True
+
+
+def _parse_iso_date(value: str) -> date:
+    """Parse ESPN ISO timestamp or YYYYMMDD / YYYY-MM-DD into a date."""
+    text = (value or "").strip()
+    if not text:
+        raise ValueError("empty date")
+    if re.fullmatch(r"\d{8}", text):
+        return datetime.strptime(text, "%Y%m%d").date()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    # 2026-01-14T08:00Z
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text).date()
+
+
+def get_playoff_calendar_window(
+    scoreboard: dict[str, Any], week: int
+) -> tuple[date, date] | None:
+    """
+    From leagues[0].calendar postseason entries, return (start, end) dates
+    for the requested playoff week.
+    """
+    cal_value = PLAYOFF_WEEK_TO_CALENDAR_VALUE.get(week)
+    if not cal_value:
+        return None
+
+    calendar = ((scoreboard.get("leagues") or [{}])[0].get("calendar")) or []
+    for block in calendar:
+        label = (block.get("label") or "").lower()
+        # Only the Postseason block — do NOT match preseason/regular "week 2" entries
+        is_post = str(block.get("value")) == "3" or "post" in label
+        if not is_post:
+            continue
+        for entry in block.get("entries") or []:
+            if str(entry.get("value")) != cal_value:
+                continue
+            start_s = entry.get("startDate")
+            end_s = entry.get("endDate")
+            if not start_s or not end_s:
+                continue
+            start = _parse_iso_date(start_s)
+            end = _parse_iso_date(end_s)
+            # endDate is often next-morning exclusive (…T07:59Z); last play day is prior date
+            try:
+                end_dt = datetime.fromisoformat(end_s.replace("Z", "+00:00"))
+                if end_dt.hour < 12:
+                    end = end_dt.date() - timedelta(days=1)
+            except ValueError:
+                pass
+            if end < start:
+                end = start
+            return start, end
+    return None
+
+
+def list_events_by_date(day: date | str) -> list[dict[str, Any]]:
+    """Scoreboard for a single calendar day via dates=YYYYMMDD (no range URLs)."""
+    if isinstance(day, str):
+        day = _parse_iso_date(day)
+    yyyymmdd = day.strftime("%Y%m%d")
+    data = fetch_json(SCOREBOARD_URL, params={"dates": yyyymmdd})
+    return parse_scoreboard_events(data)
+
+
+def list_events_for_date_range(
+    start: date | str, end: date | str
+) -> list[dict[str, Any]]:
+    """
+    Walk each day from start through end inclusive with dates=YYYYMMDD.
+    Merge unique event ids; drop TBD placeholders.
+    """
+    start_d = _parse_iso_date(start) if isinstance(start, str) else start
+    end_d = _parse_iso_date(end) if isinstance(end, str) else end
+    if end_d < start_d:
+        start_d, end_d = end_d, start_d
+
+    by_id: dict[str, dict[str, Any]] = {}
+    day = start_d
+    while day <= end_d:
+        print(f"   dates={day.strftime('%Y%m%d')} ...", end=" ")
+        day_events = list_events_by_date(day)
+        kept = 0
+        for event in day_events:
+            if event_is_tbd(event):
+                continue
+            eid = event["id"]
+            if eid not in by_id:
+                by_id[eid] = event
+                kept += 1
+            else:
+                # Prefer FINAL over scheduled if we see the same id twice
+                prev = by_id[eid]
+                if prev.get("status") != "STATUS_FINAL" and event.get("status") == "STATUS_FINAL":
+                    by_id[eid] = event
+        print(f"{len(day_events)} raw, +{kept} kept")
+        day += timedelta(days=1)
+
+    # Prefer finals first in listing, stable by id
+    events = list(by_id.values())
+    events.sort(
+        key=lambda e: (
+            0 if e.get("status") == "STATUS_FINAL" else 1,
+            e.get("id") or "",
+        )
+    )
+    return events
+
+
+def remap_playoff_window_to_season(
+    start: date,
+    end: date,
+    season_year: int,
+    pad_start_days: int = 7,
+    next_round_start: date | None = None,
+) -> tuple[date, date]:
+    """
+    NFL season YEAR has playoffs in calendar YEAR+1.
+    Shift ESPN's calendar window onto that year, pad the start backward for drift,
+    and stop before the next round when known (avoids pulling Conference into Divisional).
+    """
+    target_year = season_year + 1
+
+    def shift(d: date) -> date:
+        try:
+            return d.replace(year=target_year)
+        except ValueError:
+            return d.replace(year=target_year, day=28)
+
+    shifted_start, shifted_end = shift(start), shift(end)
+    padded_start = shifted_start - timedelta(days=pad_start_days)
+    padded_end = shifted_end
+    if next_round_start is not None:
+        next_shifted = shift(next_round_start)
+        # Exclusive of next round's first day
+        padded_end = min(padded_end, next_shifted - timedelta(days=1))
+    if padded_end < padded_start:
+        padded_end = padded_start
+    return padded_start, padded_end
+
+
+def _expected_playoff_game_count(week: int) -> int | None:
+    return {1: 6, 2: 4, 3: 2, 5: 1}.get(week)
+
+
+def _trim_to_expected_round(
+    events: list[dict[str, Any]], week: int
+) -> list[dict[str, Any]]:
+    """If remap over-collected, keep earliest finals up to expected round size."""
+    expected = _expected_playoff_game_count(week)
+    if not expected or len(events) <= expected:
+        return events
+    ordered = sorted(
+        events,
+        key=lambda e: (e.get("date") or "", e.get("id") or ""),
+    )
+    trimmed = ordered[:expected]
+    print(
+        f"   Trimmed {len(events)} → {len(trimmed)} events "
+        f"(expected {expected} for playoff week {week})"
+    )
+    return trimmed
+
+
+def discover_week_events(
+    year: int,
+    seasontype: int,
+    week: int,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """
+    Discover games for a week.
+
+    Returns (events, source) where source is one of:
+      "primary", "calendar-season-remap", "forced-dates"
+
+    Forced --from-date/--to-date always uses the day loop.
+    Playoffs: if primary slate is TBD/unusable, take ESPN calendar month/day
+    shape only, force playoff calendar year to season_year+1, and day-scan
+    (skip scanning ESPN's raw future calendar window first).
+    """
+    if from_date or to_date:
+        if not from_date or not to_date:
+            raise ValueError("Both --from-date and --to-date are required together")
+        print(
+            f"Forced date window {from_date} → {to_date} "
+            "(day-by-day dates=YYYYMMDD) ..."
+        )
+        events = list_events_for_date_range(from_date, to_date)
+        return events, "forced-dates"
+
+    print(
+        f"Fetching scoreboard year={year} seasontype={seasontype} week={week} ..."
+    )
+    primary_data = fetch_json(
+        SCOREBOARD_URL,
+        params={"year": year, "seasontype": seasontype, "week": week},
+    )
+    primary = parse_scoreboard_events(primary_data)
+
+    if seasontype != 3 or events_are_usable(primary, seasontype):
+        return primary, "primary"
+
+    print(
+        "⚠️  Primary playoff slate unusable (TBD / placeholders). "
+        f"Using calendar shape remapped to season {year} playoffs "
+        f"(calendar year {year + 1}) ..."
+    )
+    window = get_playoff_calendar_window(primary_data, week)
+    if not window:
+        print("⚠️  No postseason calendar entry found for this week.")
+        return [], "calendar-season-remap"
+
+    start, end = window
+    next_week = {1: 2, 2: 3, 3: 5}.get(week)
+    next_start = None
+    if next_week:
+        next_window = get_playoff_calendar_window(primary_data, next_week)
+        if next_window:
+            next_start = next_window[0]
+
+    remap_start, remap_end = remap_playoff_window_to_season(
+        start, end, year, next_round_start=next_start
+    )
+    print(
+        f"   ESPN calendar shape {start.isoformat()} → {end.isoformat()} "
+        f"→ search {remap_start.isoformat()} → {remap_end.isoformat()} "
+        f"(week={week})"
+    )
+    remapped = list_events_for_date_range(remap_start, remap_end)
+    remapped = _trim_to_expected_round(remapped, week)
+    return remapped, "calendar-season-remap"
 
 
 def write_game(game: dict[str, Any], out_dir: str, event_id: str) -> str:

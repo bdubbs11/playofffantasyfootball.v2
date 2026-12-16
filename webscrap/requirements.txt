@@ -11,7 +11,8 @@ supabase==2.10.0
 
 # added supabase dependencies
 httpx==0.26.0
-
+# realtime (pulled by supabase) needs websockets.asyncio (13+); keep <16 for realtime's upper bound
+websockets>=13,<16
 
 python-dotenv==1.0.0
 selenium==4.15.2
