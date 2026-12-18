@@ -114,6 +114,40 @@ def determine_winner(score, teams):
         return team2
     return None  # Tie
 
+def pad_week_array(values):
+    """Keep the four playoff rounds aligned with points and won."""
+    row = list(values) if isinstance(values, list) else [None, None, None, None]
+    while len(row) < 4:
+        row.append(None)
+    return row
+
+def week_arrays(player):
+    return (
+        pad_week_array(player.get('points')),
+        pad_week_array(player.get('won')),
+        pad_week_array(player.get('stats')),
+    )
+
+def save_player_week(player_id, points, won, stats):
+    supabase.table('players').update({
+        'points': points,
+        'won': won,
+        'stats': stats,
+    }).eq('id', player_id).execute()
+
+def skill_matches(players):
+    return [
+        player for player in players
+        if player.get('position') not in ('DEF', 'SB Winner')
+    ]
+
+def choose_skill_player(matches, team_name):
+    team_norm = normalize_player_name(team_name)
+    for player in matches:
+        if normalize_player_name(player.get('team', '')) == team_norm:
+            return player
+    return matches[0]
+
 def process_game_file(game_file_path, week_name):
     """
     Process a single game JSON file and update database
@@ -141,33 +175,19 @@ def process_game_file(game_file_path, week_name):
     
     # Get all players from database
     try:
-        response = supabase.table('players').select('id, name, points, won, team, position').execute()
+        response = supabase.table('players').select('id, name, points, won, stats, team, position').execute()
         all_players = response.data
         print(f"✅ Loaded {len(all_players)} players from database")
     except Exception as e:
         print(f"❌ Error loading players from database: {e}")
         return False
     
-    # Get all sbWinner player IDs (for special handling)
-    try:
-        fantasy_teams_for_sb = supabase.table('fantasy_teams').select('players').execute()
-        sb_winner_ids = set()
-        for team in (fantasy_teams_for_sb.data or []):
-            players_json = team['players']
-            if isinstance(players_json, str):
-                players_json = json.loads(players_json)
-                if isinstance(players_json, str):
-                    players_json = json.loads(players_json)
-            sb_winner_id = players_json.get('sbWinner')
-            if sb_winner_id:
-                sb_winner_ids.add(sb_winner_id)
-    except Exception as e:
-        print(f"⚠️  Error fetching sbWinner IDs: {e}")
-        sb_winner_ids = set()
-    
-    # Create normalized name map for quick lookup
+    # Create normalized name map for quick lookup.
+    # Defense and Super Bowl rows share a team nickname, so box-score matching skips them.
     player_map = {}
     for player in all_players:
+        if player.get('position') in ('DEF', 'SB Winner'):
+            continue
         normalized = normalize_player_name(player['name'])
         if normalized:
             if normalized not in player_map:
@@ -187,12 +207,13 @@ def process_game_file(game_file_path, week_name):
     for player_name, player_data in game_data['players'].items():
         normalized_name = normalize_player_name(player_name)
         
-        # Try to find matching player in database
-        matched_players = player_map.get(normalized_name, [])
+        # Match skill players only. A team nickname must not update a DEF or SB Winner row.
+        matched_players = skill_matches(player_map.get(normalized_name, []))
         
         if not matched_players:
-            # Try fuzzy matching (exact match with different case/spacing)
             for db_player in all_players:
+                if db_player.get('position') in ('DEF', 'SB Winner'):
+                    continue
                 if normalize_player_name(db_player['name']) == normalized_name:
                     matched_players = [db_player]
                     break
@@ -201,8 +222,7 @@ def process_game_file(game_file_path, week_name):
             print(f"⚠️  Player not found in database: {player_name} (normalized: {normalized_name})")
             continue
         
-        # Use first match (or you could add logic to match by team/position if multiple)
-        matched_player = matched_players[0]
+        matched_player = choose_skill_player(matched_players, player_data.get('team', ''))
         
         # Calculate BASE fantasy points (before multiplier)
         stats = player_data.get('stats', {})
@@ -210,15 +230,7 @@ def process_game_file(game_file_path, week_name):
         player_position = matched_player.get('position', '')
         base_points = calculate_fantasy_points(stats, player_position)
         
-        # Get current points and won arrays for multiplier calculation
-        current_points = matched_player.get('points', [None, None, None, None])
-        current_won = matched_player.get('won', [None, None, None, None])
-        
-        # Ensure arrays have 4 elements
-        while len(current_points) < 4:
-            current_points.append(None)
-        while len(current_won) < 4:
-            current_won.append(None)
+        current_points, current_won, current_stats = week_arrays(matched_player)
         
         # Get multiplier based on team (bye team or not)
         player_team = player_data.get('team', '')
@@ -233,13 +245,13 @@ def process_game_file(game_file_path, week_name):
         # Update the specific week index
         current_points[week_index] = float(final_points) if final_points else None
         current_won[week_index] = won
+        current_stats[week_index] = stats
         
-        # Update player in database
         try:
-            supabase.table('players').update({
-                'points': current_points,
-                'won': current_won
-            }).eq('id', matched_player['id']).execute()
+            save_player_week(matched_player['id'], current_points, current_won, current_stats)
+            matched_player['points'] = current_points
+            matched_player['won'] = current_won
+            matched_player['stats'] = current_stats
             
             won_str = "✅" if won else "❌" if won is False else "❓"
             print(f"✅ Updated {player_name}: {base_points} (base) × {multiplier} = {final_points} pts {won_str} (DB: {matched_player['name']})")
@@ -247,187 +259,110 @@ def process_game_file(game_file_path, week_name):
         except Exception as e:
             print(f"❌ Error updating {player_name}: {e}")
     
-    # Handle players in database who are on teams in this game but didn't play
+    # Handle players in database who are on teams in this game but didn't play.
+    # Super Bowl rows get a win/loss every round and points only in the Super Bowl.
     print(f"\n🔍 Checking for players who didn't play...")
     teams_in_game = [normalize_player_name(team) for team in teams]
     played_player_names = {normalize_player_name(pname) for pname in game_data['players'].keys()}
     
     for db_player in all_players:
-        # Skip defense (handled separately), BUT handle sbWinner here
-        if db_player.get('position') == 'DEF':
-            # Check if this DEF player is an sbWinner
-            if db_player['id'] in sb_winner_ids:
-                # sbWinner: handle separately (update won status, but only points for Super Bowl)
-                db_team_normalized = normalize_player_name(db_player.get('team', ''))
-                
-                # Check if this player's team is in the game
-                if db_team_normalized in teams_in_game:
-                    current_points = db_player.get('points', [None, None, None, None])
-                    current_won = db_player.get('won', [None, None, None, None])
-                    
-                    while len(current_points) < 4:
-                        current_points.append(None)
-                    while len(current_won) < 4:
-                        current_won.append(None)
-                    
-                    # Won status based on team result (for blackout)
-                    player_team = db_player.get('team', '')
-                    won = player_team == winner if winner else None
-                    
-                    # Only set points if it's Super Bowl (week_index == 3)
-                    # Otherwise leave as None (don't score until Super Bowl)
-                    if week_index == 3:
-                        # Super Bowl: calculate SB Winner points ONLY if this player's team won
-                        if won:  # Only give points if their team won
-                            sb_points = calculate_sb_winner_points(winner) if winner else None
-                            current_points[week_index] = float(sb_points) if sb_points else None
-                        else:
-                            # Team lost - set to 0 points
-                            current_points[week_index] = 0.0
-                    
-                    current_won[week_index] = won
-                    
-                    try:
-                        supabase.table('players').update({
-                            'points': current_points,
-                            'won': current_won
-                        }).eq('id', db_player['id']).execute()
-                        
-                        won_str = "✅" if won else "❌" if won is False else "❓"
-                        if week_index == 3:
-                            print(f"✅ Updated sbWinner {db_player['name']} ({db_player.get('team', '')}): {current_points[week_index]} pts {won_str}")
-                        else:
-                            print(f"⚠️  Updated sbWinner {db_player['name']} ({db_player.get('team', '')}): won={won_str} (no points until Super Bowl)")
-                        updated_count += 1
-                    except Exception as e:
-                        print(f"❌ Error updating sbWinner {db_player['name']}: {e}")
-            # If it's DEF but not sbWinner, skip (handled in defense section)
+        position = db_player.get('position')
+        if position == 'DEF':
             continue
-        
+
         db_team_normalized = normalize_player_name(db_player.get('team', ''))
-        
-        # Check if this player is on one of the teams in the game
-        if db_team_normalized in teams_in_game:
-            # Check if player was already processed (played in the game)
-            db_name_normalized = normalize_player_name(db_player['name'])
-            
-            if db_name_normalized not in played_player_names:
-                # Check if this is an sbWinner player for Super Bowl
-                if db_player['id'] in sb_winner_ids and week_index == 3:
-                    # sbWinner in Super Bowl: give points if team won, 0 if lost
-                    current_points = db_player.get('points', [None, None, None, None])
-                    current_won = db_player.get('won', [None, None, None, None])
-                    
-                    while len(current_points) < 4:
-                        current_points.append(None)
-                    while len(current_won) < 4:
-                        current_won.append(None)
-                    
-                    # Won status based on team result
-                    player_team = db_player.get('team', '')
-                    won = player_team == winner if winner else None
-                    
-                    # Super Bowl: calculate SB Winner points ONLY if this player's team won
-                    if won:  # Only give points if their team won
-                        sb_points = calculate_sb_winner_points(winner) if winner else None
-                        current_points[week_index] = float(sb_points) if sb_points else None
-                    else:
-                        # Team lost - set to 0 points
-                        current_points[week_index] = 0.0
-                    
-                    current_won[week_index] = won
-                    
-                    try:
-                        supabase.table('players').update({
-                            'points': current_points,
-                            'won': current_won
-                        }).eq('id', db_player['id']).execute()
-                        
-                        won_str = "✅" if won else "❌" if won is False else "❓"
-                        print(f"✅ Updated sbWinner {db_player['name']} ({db_player.get('team', '')}): {current_points[week_index]} pts {won_str}")
-                        updated_count += 1
-                    except Exception as e:
-                        print(f"❌ Error updating sbWinner {db_player['name']}: {e}")
+        if db_team_normalized not in teams_in_game:
+            continue
+
+        if position == 'SB Winner':
+            current_points, current_won, current_stats = week_arrays(db_player)
+            player_team = db_player.get('team', '')
+            won = player_team == winner if winner else None
+
+            if week_index == 3:
+                if won:
+                    sb_points = calculate_sb_winner_points(winner) if winner else None
+                    current_points[week_index] = float(sb_points) if sb_points else None
                 else:
-                    # Regular player who didn't play - set to 0 points
-                    current_points = db_player.get('points', [None, None, None, None])
-                    current_won = db_player.get('won', [None, None, None, None])
-                    
-                    while len(current_points) < 4:
-                        current_points.append(None)
-                    while len(current_won) < 4:
-                        current_won.append(None)
-                    
-                    # Get multiplier for 0 points (multiplier still applies even if 0)
-                    player_team = db_player.get('team', '')
-                    multiplier = get_multiplier(player_team, week_index, current_points, current_won)
-                    
-                    # Set to 0 points for this week (0 × multiplier = 0, but we track it)
                     current_points[week_index] = 0.0
-                    # Won status based on team result
-                    won = player_team == winner if winner else None
-                    current_won[week_index] = won
-                    
-                    try:
-                        supabase.table('players').update({
-                            'points': current_points,
-                            'won': current_won
-                        }).eq('id', db_player['id']).execute()
-                        
-                        won_str = "✅" if won else "❌" if won is False else "❓"
-                        print(f"⚠️  Set {db_player['name']} ({db_player.get('team', '')}) to 0 pts {won_str} (didn't play)")
-                        updated_count += 1
-                    except Exception as e:
-                        print(f"❌ Error updating {db_player['name']}: {e}")
+
+            current_won[week_index] = won
+            current_stats[week_index] = None
+
+            try:
+                save_player_week(db_player['id'], current_points, current_won, current_stats)
+                db_player['points'] = current_points
+                db_player['won'] = current_won
+                db_player['stats'] = current_stats
+
+                won_str = "✅" if won else "❌" if won is False else "❓"
+                if week_index == 3:
+                    print(f"✅ Updated sbWinner {db_player['name']} ({player_team}): {current_points[week_index]} pts {won_str}")
+                else:
+                    print(f"⚠️  Updated sbWinner {db_player['name']} ({player_team}): won={won_str} (no points until Super Bowl)")
+                updated_count += 1
+            except Exception as e:
+                print(f"❌ Error updating sbWinner {db_player['name']}: {e}")
+            continue
+
+        db_name_normalized = normalize_player_name(db_player['name'])
+        if db_name_normalized in played_player_names:
+            continue
+
+        current_points, current_won, current_stats = week_arrays(db_player)
+        player_team = db_player.get('team', '')
+        multiplier = get_multiplier(player_team, week_index, current_points, current_won)
+        current_points[week_index] = 0.0
+        won = player_team == winner if winner else None
+        current_won[week_index] = won
+        current_stats[week_index] = None
+
+        try:
+            save_player_week(db_player['id'], current_points, current_won, current_stats)
+            db_player['points'] = current_points
+            db_player['won'] = current_won
+            db_player['stats'] = current_stats
+
+            won_str = "✅" if won else "❌" if won is False else "❓"
+            print(f"⚠️  Set {db_player['name']} ({player_team}) to 0 pts {won_str} (didn't play)")
+            updated_count += 1
+        except Exception as e:
+            print(f"❌ Error updating {db_player['name']}: {e}")
     
-    # Process defense stats
+    # Process defense stats. Defense rows are scored as defense even if a
+    # fantasy team also picked that NFL team to win the Super Bowl.
     print(f"\n🛡️  Processing defense stats...")
     for team_name, defense_stats in game_data.get('defense', {}).items():
         normalized_team = normalize_player_name(team_name)
-        
-        # Search for defense player with this team
         found = False
         for db_player in all_players:
-            if db_player.get('position') == 'DEF':
-                # Skip sbWinner players (they're handled separately)
-                if db_player['id'] in sb_winner_ids:
-                    continue
-                
-                db_team_normalized = normalize_player_name(db_player.get('team', ''))
-                if db_team_normalized == normalized_team:
-                    # Calculate BASE defense points (before multiplier)
-                    base_def_points = calculate_defense_points(defense_stats)
-                    
-                    current_points = db_player.get('points', [None, None, None, None])
-                    current_won = db_player.get('won', [None, None, None, None])
-                    
-                    while len(current_points) < 4:
-                        current_points.append(None)
-                    while len(current_won) < 4:
-                        current_won.append(None)
-                    
-                    # Get multiplier and apply it
-                    multiplier = get_multiplier(team_name, week_index, current_points, current_won)
-                    final_def_points = base_def_points * multiplier
-                    
-                    won = team_name == winner if winner else None
-                    
-                    current_points[week_index] = float(final_def_points) if final_def_points else None
-                    current_won[week_index] = won
-                    
-                    try:
-                        supabase.table('players').update({
-                            'points': current_points,
-                            'won': current_won
-                        }).eq('id', db_player['id']).execute()
-                        
-                        won_str = "✅" if won else "❌" if won is False else "❓"
-                        print(f"✅ Updated {team_name} Defense: {base_def_points} (base) × {multiplier} = {final_def_points} pts {won_str}")
-                        updated_count += 1
-                        found = True
-                        break
-                    except Exception as e:
-                        print(f"❌ Error updating {team_name} Defense: {e}")
+            if db_player.get('position') != 'DEF':
+                continue
+            if normalize_player_name(db_player.get('team', '')) != normalized_team:
+                continue
+
+            base_def_points = calculate_defense_points(defense_stats)
+            current_points, current_won, current_stats = week_arrays(db_player)
+            multiplier = get_multiplier(team_name, week_index, current_points, current_won)
+            final_def_points = base_def_points * multiplier
+            won = team_name == winner if winner else None
+
+            current_points[week_index] = float(final_def_points) if final_def_points else None
+            current_won[week_index] = won
+            current_stats[week_index] = defense_stats
+
+            try:
+                save_player_week(db_player['id'], current_points, current_won, current_stats)
+                db_player['points'] = current_points
+                db_player['won'] = current_won
+                db_player['stats'] = current_stats
+
+                won_str = "✅" if won else "❌" if won is False else "❓"
+                print(f"✅ Updated {team_name} Defense: {base_def_points} (base) × {multiplier} = {final_def_points} pts {won_str}")
+                updated_count += 1
+                found = True
+            except Exception as e:
+                print(f"❌ Error updating {team_name} Defense: {e}")
         
         if not found:
             print(f"⚠️  Defense not found in database: {team_name}")

@@ -1,6 +1,7 @@
-import React, {useState} from 'react';
-import { teamSeeds } from '../components/teamSeeds';
+import React, { useEffect, useMemo, useState } from 'react';
 import { validateTeam } from '../components/TeamValidator';
+import { ImageWithFallback, standingsGridColumns } from '../components/TeamRow';
+import { searchPlayers } from '../lib/playerSearch';
 import { useNavigate } from 'react-router-dom';
 
 // imports for supabase and submit team
@@ -73,65 +74,59 @@ const normalizePlayerName = (name) => {
   return matchable;
 };
 
-// Calculate Levenshtein distance for fuzzy matching
-const calculateLevenshteinDistance = (str1, str2) => {
-  const matrix = [];
-  const len1 = str1.length;
-  const len2 = str2.length;
 
-  for (let i = 0; i <= len2; i++) {
-    matrix[i] = [i];
-  }
+const ROSTER_FIELDS = [
+  { key: 'qb1', label: 'QB1' },
+  { key: 'qb2', label: 'QB2' },
+  { key: 'wr', label: 'WR' },
+  { key: 'rb', label: 'RB' },
+  { key: 'te', label: 'TE' },
+  { key: 'flex1', label: 'Flex 1' },
+  { key: 'flex2', label: 'Flex 2' },
+  { key: 'flex3', label: 'Flex 3' },
+  { key: 'flex4', label: 'Flex 4' },
+  { key: 'kicker', label: 'K' },
+  { key: 'def', label: 'DEF' },
+  { key: 'sbWinner', label: 'SB Winner' },
+];
 
-  for (let j = 0; j <= len1; j++) {
-    matrix[0][j] = j;
-  }
-
-  for (let i = 1; i <= len2; i++) {
-    for (let j = 1; j <= len1; j++) {
-      if (str2.charAt(i - 1) === str1.charAt(j - 1)) {
-        matrix[i][j] = matrix[i - 1][j - 1];
-      } else {
-        matrix[i][j] = Math.min(
-          matrix[i - 1][j - 1] + 1,
-          matrix[i][j - 1] + 1,
-          matrix[i - 1][j] + 1
-        );
-      }
-    }
-  }
-
-  return matrix[len2][len1];
+const SLOT_TARGETS = {
+  QB: ['qb1', 'qb2'],
+  WR: ['wr', 'flex1', 'flex2', 'flex3', 'flex4'],
+  RB: ['rb', 'flex1', 'flex2', 'flex3', 'flex4'],
+  TE: ['te', 'flex1', 'flex2', 'flex3', 'flex4'],
+  K: ['kicker'],
+  DEF: ['def'],
+  'SB Winner': ['sbWinner'],
 };
 
-// Enhanced fuzzy matching that uses matchable names
-const findBestFuzzyMatch = (searchName, existingPlayers, maxDistance = 2) => {
-  const normalizedSearch = normalizePlayerName(searchName);
-  const matchableSearch = createMatchableName(searchName);
-  
-  let bestMatch = null;
-  let bestDistance = Infinity;
+const emptyRoster = () => Object.fromEntries(ROSTER_FIELDS.map(slot => [slot.key, null]));
 
-  for (const player of existingPlayers) {
-    const normalizedPlayer = normalizePlayerName(player.name);
-    const matchablePlayer = createMatchableName(player.name);
-    
-    // Exact match on normalized (canonical) names
-    if (normalizedSearch === normalizedPlayer || matchableSearch === matchablePlayer) {
-      return { match: player, distance: 0 };
-    }
-    
-    // Fuzzy match on matchable versions
-    const distance = calculateLevenshteinDistance(matchableSearch, matchablePlayer);
-    
-    if (distance < bestDistance && distance <= maxDistance) {
-      bestDistance = distance;
-      bestMatch = player;
-    }
-  }
-
-  return bestMatch ? { match: bestMatch, distance: bestDistance } : null;
+const capitalizeName = (name) => {
+  if (!name) return '';
+  return name.split(' ').map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(' ');
 };
+
+const displayPickName = (player) => {
+  if (!player) return '';
+  if (player.position === 'DEF' || player.position === 'SB Winner') return player.team;
+  return capitalizeName(player.name);
+};
+
+function rosterToFormData(yourName, teamName, roster) {
+  const form = { yourName, teamName };
+  ['qb1', 'qb2', 'wr', 'rb', 'te', 'flex1', 'flex2', 'flex3', 'flex4'].forEach(key => {
+    form[key] = roster[key]?.name || '';
+    form[`${key}-team`] = roster[key]?.team || '';
+  });
+  ['flex1', 'flex2', 'flex3', 'flex4'].forEach(key => {
+    form[`${key}-truepos`] = roster[key]?.position || '';
+  });
+  form['def-team'] = roster.def?.team || '';
+  form['kicker-team'] = roster.kicker?.team || '';
+  form['sbWinner-team'] = roster.sbWinner?.team || '';
+  return form;
+}
 
 // i will have password protection to submit your team to the database. and then i will have
 // you enter yoru email so i can confrim you only created one team. very loose managment.
@@ -139,39 +134,11 @@ const findBestFuzzyMatch = (searchName, existingPlayers, maxDistance = 2) => {
 
 function EnterTeam(){
   const navigate = useNavigate();
-  const initialFormData = {
-    yourName: '',
-    teamName: '',
-    qb1: '',
-    'qb1-team': '',
-    qb2: '',
-    'qb2-team': '',
-    wr: '',
-    'wr-team': '',
-    rb: '',
-    'rb-team': '',
-    te: '',
-    'te-team': '',
-    flex1: '',
-    'flex1-truepos': '',
-    'flex1-team': '',
-    flex2: '',
-    'flex2-truepos': '',
-    'flex2-team': '',
-    flex3: '',
-    'flex3-truepos': '',
-    'flex3-team': '',
-    flex4: '',
-    'flex4-truepos': '',
-    'flex4-team': '',
-    def: '',
-    'def-team': '',
-    kicker: '',
-    'kicker-team': '',
-    sbWinner: '',
-    'sbWinner-team': '',
-  };
-  const [formData, setFormData] = useState(initialFormData);
+  const [formData, setFormData] = useState({ yourName: '', teamName: '' });
+  const [roster, setRoster] = useState(emptyRoster);
+  const [catalog, setCatalog] = useState([]);
+  const [query, setQuery] = useState('');
+  const [slotMessage, setSlotMessage] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [modalIssues, setModalIssues] = useState([]);
   const [canSubmit, setCanSubmit] = useState(false);
@@ -182,6 +149,18 @@ function EnterTeam(){
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    supabase.from('possible_players').select('id, name, team, position').then(({ data, error }) => {
+      if (active && !error) setCatalog(data || []);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const matches = useMemo(() => searchPlayers(catalog, query), [catalog, query]);
+
   const handleInputChange = (name, value) => {
     setFormData(prev => ({
       ...prev,
@@ -189,10 +168,36 @@ function EnterTeam(){
     }));
   };
 
+  const addPick = (player) => {
+    const alreadyPicked = Object.values(roster).some(pick => pick?.id === player.id);
+    if (alreadyPicked) {
+      setSlotMessage('That player is already on the team.');
+      return;
+    }
+    const targets = SLOT_TARGETS[player.position];
+    const slot = targets?.find(key => !roster[key]);
+    if (!slot) {
+      setSlotMessage(targets ? `No open ${player.position} spot.` : 'That position cannot be rostered.');
+      return;
+    }
+    setRoster(current => ({ ...current, [slot]: player }));
+    setQuery('');
+    setSlotMessage('');
+  };
+
+  const removePick = (key) => {
+    setRoster(current => ({ ...current, [key]: null }));
+    setSlotMessage('');
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    const validationResult = validateTeam(formData);
+    const missing = ROSTER_FIELDS.filter(slot => !roster[slot.key]);
+    if (missing.length) {
+      setSlotMessage('Fill every spot before submitting.');
+      return;
+    }
+    const validationResult = validateTeam(rosterToFormData(formData.yourName, formData.teamName, roster));
     setModalIssues(validationResult.issues);
     setCanSubmit(validationResult.isValid);
     setModalOpen(true);
@@ -279,138 +284,77 @@ function EnterTeam(){
         return;
       }
 
-      // 1️⃣ Build the list of players from formData
-      // For defense and SB winner, only use the team select value (dropdown)
-      const playersList = [
-        { name: formData.qb1.toLowerCase().trim(), team: formData['qb1-team'], position: "QB" },
-        { name: formData.qb2.toLowerCase().trim(), team: formData['qb2-team'], position: "QB" },
-        { name: formData.wr.toLowerCase().trim(), team: formData['wr-team'], position: "WR" },
-        { name: formData.rb.toLowerCase().trim(), team: formData['rb-team'], position: "RB" },
-        { name: formData.te.toLowerCase().trim(), team: formData['te-team'], position: "TE" },
-        { name: formData.flex1.toLowerCase().trim(), team: formData['flex1-team'], position: formData['flex1-truepos'] },
-        { name: formData.flex2.toLowerCase().trim(), team: formData['flex2-team'], position : formData['flex2-truepos'] },
-        { name: formData.flex3.toLowerCase().trim(), team: formData['flex3-team'], position: formData['flex3-truepos'] },
-        { name: formData.flex4.toLowerCase().trim(), team: formData['flex4-team'], position: formData['flex4-truepos'] },
-        { name: formData['def-team'].toLowerCase().trim(), team: formData['def-team'], position: "DEF" },
-        { name: formData.kicker.toLowerCase().trim(), team: formData['kicker-team'], position: "K" },
-        { name: formData['sbWinner-team'].toLowerCase().trim(), team: formData['sbWinner-team'], position: "SB Winner" },
-      ].filter(p => p.name && p.team && p.position);
-
-      // 2️⃣ Get existing players
+      const picks = ROSTER_FIELDS.map(slot => ({ slot: slot.key, player: roster[slot.key] }));
       const { data: existingPlayers, error: existingError } = await supabase
         .from('players')
-        .select('id, name');
+        .select('id, name, team, position, possible_player_id');
 
       if (existingError) throw existingError;
 
-      // Create a map: normalized name -> player object (for exact matches)
-      // Note: player names in DB are already lowercase, but we normalize for comparison
-      const normalizedPlayersMap = new Map();
-      existingPlayers.forEach(p => {
-        const normalized = normalizePlayerName(p.name);
-        if (normalized && !normalizedPlayersMap.has(normalized)) {
-          normalizedPlayersMap.set(normalized, p);
+      const rosterIds = {};
+      const newPlayers = [];
+      const queuedCatalogIds = new Set();
+
+      picks.forEach(({ slot, player }) => {
+        const existing = (existingPlayers || []).find(row => row.possible_player_id === player.id)
+          || (existingPlayers || []).find(row =>
+            row.position === player.position &&
+            normalizePlayerName(row.name) === normalizePlayerName(player.name) &&
+            normalizePlayerName(row.team) === normalizePlayerName(player.team)
+          );
+        if (existing) {
+          rosterIds[slot] = existing.id;
+          return;
+        }
+        if (!queuedCatalogIds.has(player.id)) {
+          queuedCatalogIds.add(player.id);
+          newPlayers.push({
+            slot,
+            row: {
+              name: normalizePlayerName(player.name),
+              team: player.team,
+              position: player.position,
+              possible_player_id: player.id,
+              points: [null, null, null, null],
+              won: [null, null, null, null],
+            },
+          });
         }
       });
 
-      // 3️⃣ Insert only new players (with fuzzy matching)
-      const newPlayers = [];
-      const playerNameMapping = new Map(); // Maps form input name to database player
-      
-      playersList.forEach(p => {
-        const normalized = normalizePlayerName(p.name);
-        
-        // Check for exact normalized match first
-        if (normalizedPlayersMap.has(normalized)) {
-          playerNameMapping.set(p.name, normalizedPlayersMap.get(normalized));
-          return;
-        }
-        
-        // Try fuzzy matching
-        const fuzzyResult = findBestFuzzyMatch(p.name, existingPlayers, 2);
-        if (fuzzyResult && fuzzyResult.distance <= 2) {
-          // Found a close match, use the existing player
-          playerNameMapping.set(p.name, fuzzyResult.match);
-          // Also add to normalized map for future lookups
-          normalizedPlayersMap.set(normalized, fuzzyResult.match);
-          return;
-        }
-        
-        // No match found, add to new players
-        // Use canonical name from mapping (normalized) to ensure consistency
-        const canonicalName = normalizePlayerName(p.name);
-        newPlayers.push({
-          ...p,
-          name: canonicalName
-        });
-      });
-      
-      let insertedPlayers = [];
       if (newPlayers.length > 0) {
-        // Add points and won arrays to new players (4 nulls for 4 rounds)
-        const playersToInsert = newPlayers.map(p => ({
-          ...p,
-          points: [null, null, null, null],
-          won: [null, null, null, null]
-        }));
-        
         const { data, error: insertError } = await supabase
           .from('players')
-          .insert(playersToInsert)
+          .insert(newPlayers.map(item => item.row))
           .select();
 
         if (insertError) throw insertError;
-        insertedPlayers = data;
-        // Add new players to the mapping
-        newPlayers.forEach((newPlayer, index) => {
-          playerNameMapping.set(newPlayer.name, insertedPlayers[index]);
+        (data || []).forEach(inserted => {
+          newPlayers
+            .filter(item => item.row.possible_player_id === inserted.possible_player_id)
+            .forEach(item => {
+              rosterIds[item.slot] = inserted.id;
+            });
         });
       }
-
-      // 4️⃣ Combine existing + inserted players to build a map
-      // Build playerMap using normalized form names as keys
-      const allPlayers = [...existingPlayers, ...insertedPlayers];
-      const playerMap = {};
-      
-      // Create mappings for all players (both normalized and original names)
-      allPlayers.forEach(p => {
-        const normalized = normalizePlayerName(p.name);
-        playerMap[normalized] = p.id;
-        // Also keep original name mapping for backwards compatibility
-        playerMap[p.name] = p.id;
-      });
-      
-      // Add mappings from form input names to player IDs
-      playerNameMapping.forEach((player, formName) => {
-        playerMap[formName] = player.id;
-        const normalizedFormName = normalizePlayerName(formName);
-        playerMap[normalizedFormName] = player.id;
-      });
-
-      // 5️⃣ Build fantasy team object (use normalized names for lookup)
-      const getPlayerId = (playerName) => {
-        if (!playerName) return null;
-        // Try normalized name first, then original name
-        return playerMap[normalizePlayerName(playerName)] || playerMap[playerName];
-      };
 
       const fantasyTeam = {
         owner_name: formData.yourName,
         team_name: formData.teamName,
         email: normalizedEmail,
         players: JSON.stringify({
-          qb1: getPlayerId(formData.qb1),
-          qb2: getPlayerId(formData.qb2),
-          wr: getPlayerId(formData.wr),
-          rb: getPlayerId(formData.rb),
-          te: getPlayerId(formData.te),
-          flex1: getPlayerId(formData.flex1),
-          flex2: getPlayerId(formData.flex2),
-          flex3: getPlayerId(formData.flex3),
-          flex4: getPlayerId(formData.flex4),
-          def: getPlayerId(formData['def-team']), // Use team select value for defense
-          kicker: getPlayerId(formData.kicker),
-          sbWinner: getPlayerId(formData['sbWinner-team']), // Use team select value for SB winner
+          qb1: rosterIds.qb1,
+          qb2: rosterIds.qb2,
+          wr: rosterIds.wr,
+          rb: rosterIds.rb,
+          te: rosterIds.te,
+          flex1: rosterIds.flex1,
+          flex2: rosterIds.flex2,
+          flex3: rosterIds.flex3,
+          flex4: rosterIds.flex4,
+          def: rosterIds.def,
+          kicker: rosterIds.kicker,
+          sbWinner: rosterIds.sbWinner,
         }),
         total_points: 0,
         rank: 0,
@@ -441,7 +385,9 @@ function EnterTeam(){
       }
 
       // Reset form and show success modal
-      setFormData(initialFormData);
+      setFormData({ yourName: '', teamName: '' });
+      setRoster(emptyRoster());
+      setQuery('');
       setModalOpen(false);
       setIsSubmitting(false);
       setShowSuccessModal(true);
@@ -454,49 +400,6 @@ function EnterTeam(){
   };
 
 
-
-  // Helper component for team dropdown
-  const TeamSelect = ({ name, id, required, fullWidth }) => {
-    return (
-      <select 
-        name={name} 
-        id={id}
-        value={formData[name] || ''}
-        onChange={(e) => handleInputChange(name, e.target.value)}
-        required={required}
-        className={`border-2 border-gray-400 rounded-md px-3 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all w-full md:w-auto ${fullWidth ? 'flex-1' : ''}`}
-      >
-        <option value="" disabled>Team</option>
-        <optgroup label="AFC">
-          {Object.keys(teamSeeds.AFC).sort().map(team => (
-            <option key={team} value={team}>{team}</option>
-          ))}
-        </optgroup>
-        <optgroup label="NFC">
-          {Object.keys(teamSeeds.NFC).sort().map(team => (
-            <option key={team} value={team}>{team}</option>
-          ))}
-        </optgroup>
-      </select>
-    );
-  };
-
-  // Helper component for flex position dropdown
-  const FlexPositionSelect = ({ name, id, required }) => (
-    <select
-      name={name}
-      id={id}
-      value={formData[name] || ''}
-      onChange={(e) => handleInputChange(name, e.target.value)}
-      required={required}
-      className="border-2 border-gray-400 rounded-md px-3 py-3 bg-white text-gray-800 w-full md:w-auto"
-    >
-      <option value="" disabled>Pos</option>
-      <option value="RB">RB</option>
-      <option value="WR">WR</option>
-      <option value="TE">TE</option>
-    </select>
-  );
 
   return (
     <>
@@ -520,100 +423,43 @@ function EnterTeam(){
                   </div>
                 </div>
 
-                {/* Player Positions Section */}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="flex flex-col">
-                    <label htmlFor="qb1" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">QB1</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="qb1" name="qb1" value={formData.qb1} onChange={(e) => handleInputChange('qb1', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="qb1-team" id="qb1-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="qb2" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">QB2</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="qb2" name="qb2" value={formData.qb2} onChange={(e) => handleInputChange('qb2', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="qb2-team" id="qb2-team" required />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <label htmlFor="wr" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">WR</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="wr" name="wr" value={formData.wr} onChange={(e) => handleInputChange('wr', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="wr-team" id="wr-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="rb" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">RB</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="rb" name="rb" value={formData.rb} onChange={(e) => handleInputChange('rb', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="rb-team" id="rb-team" required />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <label htmlFor="te" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">TE</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="te" name="te" value={formData.te} onChange={(e) => handleInputChange('te', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="te-team" id="te-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="flex1" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Flex 1</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="flex1" name="flex1" value={formData.flex1} onChange={(e) => handleInputChange('flex1', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <FlexPositionSelect name="flex1-truepos" id="flex1-truepos" required/>
-                      <TeamSelect name="flex1-team" id="flex1-team" required />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <label htmlFor="flex2" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Flex 2</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="flex2" name="flex2" value={formData.flex2} onChange={(e) => handleInputChange('flex2', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <FlexPositionSelect name="flex2-truepos" id="flex2-truepos" required/>
-                      <TeamSelect name="flex2-team" id="flex2-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="flex3" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Flex 3</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="flex3" name="flex3" value={formData.flex3} onChange={(e) => handleInputChange('flex3', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <FlexPositionSelect name="flex3-truepos" id="flex3-truepos" required/>
-                      <TeamSelect name="flex3-team" id="flex3-team" required />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <label htmlFor="flex4" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Flex 4</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="flex4" name="flex4" value={formData.flex4} onChange={(e) => handleInputChange('flex4', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <FlexPositionSelect name="flex4-truepos" id="flex4-truepos" required/>
-                      <TeamSelect name="flex4-team" id="flex4-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="def-team" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Defense</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <TeamSelect name="def-team" id="def-team" required fullWidth />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <label htmlFor="kicker" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">Kicker</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <input  type="text" id="kicker" name="kicker" value={formData.kicker} onChange={(e) => handleInputChange('kicker', e.target.value)} required className="flex-1 border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all" placeholder="Player name"/>
-                      <TeamSelect name="kicker-team" id="kicker-team" required />
-                    </div>
-                  </div>
-                  <div className="flex flex-col">
-                    <label htmlFor="sbWinner-team" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide text-left">SB Winner</label>
-                    <div className="flex flex-col md:flex-row gap-2">
-                      <TeamSelect name="sbWinner-team" id="sbWinner-team" required fullWidth />
-                    </div>
-                  </div>
+                <div className="relative">
+                  <label htmlFor="player-search" className="text-gray-700 font-semibold mb-2 text-sm uppercase tracking-wide">Search players</label>
+                  <input
+                    id="player-search"
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (matches[0]) addPick(matches[0]);
+                      }
+                    }}
+                    className="w-full border-2 border-gray-400 rounded-md px-4 py-3 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all"
+                    placeholder="Start typing a player or team"
+                    autoComplete="off"
+                  />
+                  {query.trim() && (
+                    <ul className="mt-1 max-h-72 w-full overflow-auto rounded-md border border-gray-300 bg-white shadow-lg">
+                      {matches.length === 0 && (
+                        <li className="px-4 py-3 text-sm text-gray-500">No matches</li>
+                      )}
+                      {matches.map(player => (
+                        <li key={player.id}>
+                          <button
+                            type="button"
+                            onClick={() => addPick(player)}
+                            className="flex w-full items-center justify-between px-4 py-3 text-left text-gray-800 hover:bg-sky-50"
+                          >
+                            <span className="font-semibold">{displayPickName(player)}</span>
+                            <span className="text-sm text-gray-500">{player.team} · {player.position}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {slotMessage && <p className="mt-3 text-sm text-red-700">{slotMessage}</p>}
                 </div>
 
                 {/* Submit Button */}
@@ -622,6 +468,58 @@ function EnterTeam(){
               </div>
             </div>
           </form>
+
+          <div className="mt-8 w-full overflow-x-auto pb-6">
+            <div className="min-w-[1100px]">
+              <div
+                className="mb-2 grid w-full items-end text-slate-300"
+                style={{ gridTemplateColumns: standingsGridColumns }}
+              >
+                <div className="px-1.5 text-center text-sm text-slate-400">Team</div>
+                {ROSTER_FIELDS.map(slot => (
+                  <div key={slot.key} className="min-w-0 px-0.5 text-center text-sm text-slate-400">{slot.label}</div>
+                ))}
+              </div>
+              <div
+                className="grid w-full items-stretch rounded-md border border-slate-700"
+                style={{ gridTemplateColumns: standingsGridColumns }}
+              >
+                <div className="flex min-w-0 flex-col justify-center px-1.5 py-2 text-center">
+                  <div className="text-base font-semibold leading-tight text-white">{formData.teamName || 'Team'}</div>
+                  <div className="mt-0.5 text-sm leading-tight text-slate-400">{formData.yourName || 'Owner'}</div>
+                </div>
+                {ROSTER_FIELDS.map(slot => {
+                  const player = roster[slot.key];
+                  const name = displayPickName(player);
+                  const body = player ? (
+                    <>
+                      <ImageWithFallback name={player.name} alt={name} className="mx-auto h-16 w-full object-contain object-top" />
+                      <div className="mt-2.5 w-full truncate text-center text-sm font-semibold text-white" title={name}>
+                        {name}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="h-16" />
+                  );
+                  if (!player) {
+                    return <div key={slot.key} className="flex min-w-0 flex-col px-1 py-2">{body}</div>;
+                  }
+                  return (
+                    <button
+                      key={slot.key}
+                      type="button"
+                      onClick={() => removePick(slot.key)}
+                      title={`Remove ${name}`}
+                      className="flex min-w-0 flex-col px-1 py-2 text-left hover:bg-slate-700/40"
+                    >
+                      {body}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-sm text-slate-400">Click a player to remove them.</p>
+            </div>
+          </div>
         </div>
     </div>
     </div>
