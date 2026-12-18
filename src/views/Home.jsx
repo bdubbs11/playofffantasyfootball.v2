@@ -1,41 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import TeamRow from '../components/TeamRow';
+import { Link } from 'react-router-dom';
+import TeamRow, { ROSTER_SLOTS, standingsGridColumns, ImageWithFallback } from '../components/TeamRow';
 import { supabase } from '../lib/supabase';
-
-// Helper function to generate image paths
-const getImagePath = (name, capitalize = false) => {
-  if (!name) return 'images/placeholder.png';
-  if (capitalize) {
-    // Capitalize first letter of each word, then remove spaces
-    const capitalized = name
-      .split(' ')
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-      .join('');
-    return `images/${capitalized}.png`;
-  }
-  // Lowercase (remove spaces)
-  return `images/${name.replace(/\s+/g, '')}.png`;
-};
-
-// Helper component for images with fallback: tries lowercase, then capitalized, then placeholder
-const ImageWithFallback = ({ name, alt, className }) => {
-  const [imgSrc, setImgSrc] = useState(getImagePath(name, false)); // Start with lowercase
-  const [attempt, setAttempt] = useState(0); // 0 = lowercase, 1 = capitalized, 2 = placeholder
-
-  const handleError = () => {
-    if (attempt === 0) {
-      // Try capitalized version
-      setImgSrc(getImagePath(name, true));
-      setAttempt(1);
-    } else if (attempt === 1) {
-      // Fall back to placeholder
-      setImgSrc('images/placeholder.png');
-      setAttempt(2);
-    }
-  };
-
-  return <img src={imgSrc} alt={alt} className={className} onError={handleError} />;
-};
 
 function Home(){
   const [teams, setTeams] = useState([]);
@@ -117,7 +83,7 @@ function Home(){
       // 3. Fetch all players by IDs (include points and won fields)
       const { data: players, error: playersError } = await supabase
         .from('players')
-        .select('id, name, points, won')
+        .select('id, name, team, position, points, won')
         .in('id', Array.from(allPlayerIds));
 
       if (playersError) throw playersError;
@@ -176,7 +142,10 @@ function Home(){
             const player = playerMap[playerId];
             if (!player) {
               return {
+                id: null,
                 name: 'Unknown',
+                nflTeam: '',
+                position: '',
                 points: {
                   wildcard: 0,
                   divisional: 0,
@@ -202,7 +171,10 @@ function Home(){
             const isEliminated = wonArray.some(won => won === false);
             
             return {
+              id: player.id,
               name: player.name || 'Unknown',
+              nflTeam: player.team || '',
+              position: player.position || '',
               points: {
                 wildcard: pointsArray[0] !== null && pointsArray[0] !== undefined ? parseFloat(pointsArray[0]) : null,
                 divisional: pointsArray[1] !== null && pointsArray[1] !== undefined ? parseFloat(pointsArray[1]) : null,
@@ -280,41 +252,47 @@ function Home(){
       .filter(p => p !== null && p !== undefined)
       .reduce((sum, p) => sum + p, 0);
 
-    return (
+    const scoreLine = (roundLabel, value) => (
+      <div className="text-xs text-slate-300">
+        {roundLabel}: {value !== null && value !== undefined ? value : '-'}
+      </div>
+    );
+
+    const card = (
       <div className={getPlayerBoxClassName(player)}>
         <div className="text-xs text-slate-400 mb-1">{label}</div>
         <div className="flex justify-center mb-2">
-          <ImageWithFallback 
-            name={player.name} 
-            alt={capitalizeName(player.name)} 
-            className="w-20 h-16 object-contain" 
+          <ImageWithFallback
+            name={player.name}
+            alt={capitalizeName(player.name)}
+            className="w-20 h-16 object-contain"
           />
         </div>
         <div className="text-sm text-white font-semibold mb-2">{capitalizeName(player.name)}</div>
         <div className="space-y-1">
-          <div className="text-xs text-slate-300">
-            Wildcard: {player.points.wildcard !== null && player.points.wildcard !== undefined ? player.points.wildcard : '-'}
-          </div>
-          <div className="text-xs text-slate-300">
-            Divisional: {player.points.divisional !== null && player.points.divisional !== undefined ? player.points.divisional : '-'}
-          </div>
-          <div className="text-xs text-slate-300">
-            Conference: {player.points.conference !== null && player.points.conference !== undefined ? player.points.conference : '-'}
-          </div>
-          <div className="text-xs text-slate-300">
-            Super Bowl: {player.points.superBowl !== null && player.points.superBowl !== undefined ? player.points.superBowl : '-'}
-          </div>
+          {scoreLine('Wildcard', player.points.wildcard)}
+          {scoreLine('Divisional', player.points.divisional)}
+          {scoreLine('Conference', player.points.conference)}
+          {scoreLine('Super Bowl', player.points.superBowl)}
           <div className="text-xs text-emerald-400 font-semibold mt-1 pt-1 border-t border-slate-600">
             Total: {totalPoints}
           </div>
         </div>
       </div>
     );
+
+    if (!player.id) return card;
+
+    return (
+      <Link to={`/players/${player.id}`} className="block">
+        {card}
+      </Link>
+    );
   };
 
   return (
     <div className="flex flex-col flex-1 min-h-screen">
-      <div className="container mx-auto px-4 w-full"> 
+      <div className="w-full px-3">
         <div className="flex flex-col items-center justify-center mt-10 mb-6">
           <h1 className="text-4xl font-bold mb-2 text-white">Postseason Fantasy Football</h1>
           {canViewTeams && (
@@ -349,43 +327,32 @@ function Home(){
           </div>
         ) : (
           <>
-            {/* Desktop: Horizontal scroll table */}
-            <div className="hidden md:block overflow-x-auto">
-              <div className="min-w-max">
-                {/* Header Row */}
-                <div 
-                  className="grid gap-2 mb-2 px-2 text-slate-300"
-                  style={{ gridTemplateColumns: '200px repeat(12, minmax(100px, 1fr))' }}
-                >
-                  <div className="text-center">Team Info</div>
-                  <div className="text-center">QB1</div>
-                  <div className="text-center">QB2</div>
-                  <div className="text-center">WR</div>
-                  <div className="text-center">RB</div>
-                  <div className="text-center">TE</div>
-                  <div className="text-center">Flex 1</div>
-                  <div className="text-center">Flex 2</div>
-                  <div className="text-center">Flex 3</div>
-                  <div className="text-center">Flex 4</div>
-                  <div className="text-center">K</div>
-                  <div className="text-center">DEF</div>
-                  <div className="text-center">SB Winner</div>
-                </div>
-                {/* Team Rows */}
-                {loading ? (
-                  <div className="text-white text-center py-8">Loading teams...</div>
-                ) : teams.length > 0 ? (
-                  teams.map((team) => (
-                    <TeamRow key={team.rank} team={team} />
-                  ))
-                ) : (
-                  <div className="text-white text-center py-8">No teams found. Be the first to submit a team!</div>
-                )}
+            {/* Desktop: full-width roster rows. The page scrolls vertically between teams. */}
+            <div className="hidden w-full xl:block">
+              <div
+                className="mb-2 grid w-full items-end gap-x-0.5 text-slate-300"
+                style={{ gridTemplateColumns: standingsGridColumns }}
+              >
+                <div className="px-1.5 text-center text-sm font-normal text-slate-400">Team</div>
+                {ROSTER_SLOTS.map(slot => (
+                  <div key={slot.key} className="min-w-0 px-0.5 text-center text-sm font-normal text-slate-400" title={slot.label}>
+                    {slot.label}
+                  </div>
+                ))}
               </div>
+              {loading ? (
+                <div className="py-8 text-center text-white">Loading teams...</div>
+              ) : teams.length > 0 ? (
+                teams.map((team) => (
+                  <TeamRow key={team.rank} team={team} />
+                ))
+              ) : (
+                <div className="py-8 text-center text-white">No teams found. Be the first to submit a team!</div>
+              )}
             </div>
 
-            {/* Mobile: Card-based layout */}
-            <div className="md:hidden space-y-4">
+            {/* Narrower windows: stacked cards */}
+            <div className="space-y-4 xl:hidden">
               {loading ? (
                 <div className="text-white text-center py-8">Loading teams...</div>
               ) : teams.length > 0 ? (

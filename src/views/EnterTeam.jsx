@@ -176,6 +176,7 @@ function EnterTeam(){
   const [modalIssues, setModalIssues] = useState([]);
   const [canSubmit, setCanSubmit] = useState(false);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -197,6 +198,7 @@ function EnterTeam(){
     setModalOpen(true);
     // Reset password and email when modal opens
     setPassword('');
+    setShowPassword(false);
     setEmail('');
     setSubmitError('');
     setIsSubmitting(false);
@@ -657,20 +659,30 @@ function EnterTeam(){
                 
                 <div className="flex flex-col">
                   <label htmlFor="modal-password" className="text-gray-700 font-semibold mb-1 text-sm">Password</label>
-                  <input 
-                    type="password" 
-                    id="modal-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        submitTeam();
-                      }
-                    }}
-                    className="border-2 border-gray-400 rounded-md px-3 py-2 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all"
-                    placeholder="Enter password"
-                  />
+                  <div className="relative">
+                    <input 
+                      type={showPassword ? 'text' : 'password'}
+                      id="modal-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          submitTeam();
+                        }
+                      }}
+                      className="w-full border-2 border-gray-400 rounded-md px-3 py-2 pr-16 bg-white text-gray-800 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-200 transition-all"
+                      placeholder="Enter password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-sm font-semibold text-sky-600 hover:text-sky-700"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
                 </div>
               </div>
 

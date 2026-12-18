@@ -1,8 +1,10 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import './assets/tailwindcss.css';
 import Layout from './components/Layout';
-import Home from './views/Home';  
+import Home from './views/Home';
 import EnterTeam from './views/EnterTeam';
+import Commissioner from './views/Commissioner';
+import Player from './views/Player';
 import NotFound from './views/404';
 
 function App() {
@@ -12,7 +14,9 @@ function App() {
       <Routes>
         <Route element={<Layout />}> 
           <Route path="/" element={<Home />} />
+          <Route path="/commissioner" element={<Commissioner />} />
           <Route path="/enter-team" element={<EnterTeam />} />
+          <Route path="/players/:id" element={<Player />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
