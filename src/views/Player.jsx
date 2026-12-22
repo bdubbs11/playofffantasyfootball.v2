@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { ImageWithFallback, ROUNDS } from '../components/TeamRow';
+import { ImageWithFallback, ROUNDS, skillHeadshot } from '../components/TeamRow';
 
 const capitalizeName = (name) => {
   if (!name) return '';
@@ -45,7 +45,7 @@ function Player() {
 
       const { data: playerRow, error: playerError } = await supabase
         .from('players')
-        .select('id, name, team, position, points, won')
+        .select('id, name, team, position, points, won, possible_players(headshot_url)')
         .eq('id', id)
         .maybeSingle();
 
@@ -105,6 +105,7 @@ function Player() {
           <ImageWithFallback
             key={player.name}
             name={player.name}
+            src={skillHeadshot({ ...player, headshotUrl: player.possible_players?.headshot_url })}
             alt={displayName}
             className="h-auto w-52 object-contain object-top"
           />

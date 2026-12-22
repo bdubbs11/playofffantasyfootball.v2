@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { validateTeam } from '../components/TeamValidator';
-import { ImageWithFallback, standingsGridColumns } from '../components/TeamRow';
+import { FittedName, ImageWithFallback, skillHeadshot, standingsGridColumns } from '../components/TeamRow';
 import { searchPlayers } from '../lib/playerSearch';
 import { useNavigate } from 'react-router-dom';
 
@@ -151,7 +151,7 @@ function EnterTeam(){
 
   useEffect(() => {
     let active = true;
-    supabase.from('possible_players').select('id, name, team, position').then(({ data, error }) => {
+    supabase.from('possible_players').select('id, name, team, position, headshot_url').then(({ data, error }) => {
       if (active && !error) setCatalog(data || []);
     });
     return () => {
@@ -450,10 +450,16 @@ function EnterTeam(){
                           <button
                             type="button"
                             onClick={() => addPick(player)}
-                            className="flex w-full items-center justify-between px-4 py-3 text-left text-gray-800 hover:bg-sky-50"
+                            className="flex w-full items-center gap-3 px-4 py-3 text-left text-gray-800 hover:bg-sky-50"
                           >
+                            <ImageWithFallback
+                              name={player.position === 'DEF' || player.position === 'SB Winner' ? player.team : player.name}
+                              src={skillHeadshot(player)}
+                              alt=""
+                              className="h-10 w-10 object-contain object-top"
+                            />
                             <span className="font-semibold">{displayPickName(player)}</span>
-                            <span className="text-sm text-gray-500">{player.team} · {player.position}</span>
+                            <span className="ml-auto text-sm text-gray-500">{player.team} · {player.position}</span>
                           </button>
                         </li>
                       ))}
@@ -493,16 +499,17 @@ function EnterTeam(){
                   const name = displayPickName(player);
                   const body = player ? (
                     <>
-                      <ImageWithFallback name={player.name} alt={name} className="mx-auto h-16 w-full object-contain object-top" />
-                      <div className="mt-2.5 w-full truncate text-center text-sm font-semibold text-white" title={name}>
-                        {name}
-                      </div>
+                      <ImageWithFallback name={player.position === 'DEF' || player.position === 'SB Winner' ? player.team : player.name} src={skillHeadshot(player)} alt={name} className="mx-auto h-16 w-full object-contain object-top" />
+                      <FittedName
+                        name={name}
+                        className="mt-2.5 w-full whitespace-nowrap text-center text-[clamp(1rem,15cqw,1.25rem)] font-semibold leading-normal text-white"
+                      />
                     </>
                   ) : (
                     <div className="h-16" />
                   );
                   if (!player) {
-                    return <div key={slot.key} className="flex min-w-0 flex-col px-1 py-2">{body}</div>;
+                    return <div key={slot.key} className="@container flex min-w-0 flex-col px-1 py-2">{body}</div>;
                   }
                   return (
                     <button
@@ -510,7 +517,7 @@ function EnterTeam(){
                       type="button"
                       onClick={() => removePick(slot.key)}
                       title={`Remove ${name}`}
-                      className="flex min-w-0 flex-col px-1 py-2 text-left hover:bg-slate-700/40"
+                      className="@container flex min-w-0 flex-col px-1 py-2 text-left hover:bg-slate-700/40"
                     >
                       {body}
                     </button>

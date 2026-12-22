@@ -1,4 +1,4 @@
-import React, { useState, useRef, useLayoutEffect } from 'react';
+import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 
 const getImagePath = (name, capitalize = false) => {
@@ -13,12 +13,20 @@ const getImagePath = (name, capitalize = false) => {
   return `/images/${name.replace(/\s+/g, '')}.png`;
 };
 
-export const ImageWithFallback = ({ name, alt, className }) => {
-  const [imgSrc, setImgSrc] = useState(getImagePath(name, false));
-  const [attempt, setAttempt] = useState(0);
+export const ImageWithFallback = ({ name, alt, className, src }) => {
+  const [imgSrc, setImgSrc] = useState(src || getImagePath(name, false));
+  const [attempt, setAttempt] = useState(src ? -1 : 0);
+
+  useEffect(() => {
+    setImgSrc(src || getImagePath(name, false));
+    setAttempt(src ? -1 : 0);
+  }, [name, src]);
 
   const handleError = () => {
-    if (attempt === 0) {
+    if (attempt < 0) {
+      setImgSrc(getImagePath(name, false));
+      setAttempt(0);
+    } else if (attempt === 0) {
       setImgSrc(getImagePath(name, true));
       setAttempt(1);
     } else if (attempt === 1) {
@@ -28,6 +36,11 @@ export const ImageWithFallback = ({ name, alt, className }) => {
   };
 
   return <img src={imgSrc} alt={alt} className={className} onError={handleError} />;
+};
+
+export const skillHeadshot = (player) => {
+  if (!player || player.position === 'DEF' || player.position === 'SB Winner') return null;
+  return player.headshot_url || player.headshotUrl || null;
 };
 
 export const ROSTER_SLOTS = [
@@ -82,7 +95,7 @@ const abbreviateName = (name) => {
   return `${initial}. ${parts[lastIndex]}${suffix}`;
 };
 
-function FittedName({ name, className }) {
+export function FittedName({ name, className }) {
   const ref = useRef(null);
   const [label, setLabel] = useState(name);
   const [scale, setScale] = useState(1);
@@ -135,6 +148,7 @@ function PlayerCell({ player }) {
     <>
       <ImageWithFallback
         name={player?.name}
+        src={skillHeadshot(player)}
         alt={name}
         className="mx-auto h-16 w-full object-contain object-top"
       />

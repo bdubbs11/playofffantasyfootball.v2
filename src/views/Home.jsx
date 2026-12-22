@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import TeamRow, { ROSTER_SLOTS, standingsGridColumns, ImageWithFallback } from '../components/TeamRow';
+import TeamRow, { ROSTER_SLOTS, standingsGridColumns, ImageWithFallback, skillHeadshot } from '../components/TeamRow';
 import { supabase } from '../lib/supabase';
 
 function Home(){
@@ -83,7 +83,7 @@ function Home(){
       // 3. Fetch all players by IDs (include points and won fields)
       const { data: players, error: playersError } = await supabase
         .from('players')
-        .select('id, name, team, position, points, won')
+        .select('id, name, team, position, points, won, possible_players(headshot_url)')
         .in('id', Array.from(allPlayerIds));
 
       if (playersError) throw playersError;
@@ -146,6 +146,7 @@ function Home(){
                 name: 'Unknown',
                 nflTeam: '',
                 position: '',
+                headshotUrl: null,
                 points: {
                   wildcard: 0,
                   divisional: 0,
@@ -175,6 +176,7 @@ function Home(){
               name: player.name || 'Unknown',
               nflTeam: player.team || '',
               position: player.position || '',
+              headshotUrl: player.possible_players?.headshot_url || null,
               points: {
                 wildcard: pointsArray[0] !== null && pointsArray[0] !== undefined ? parseFloat(pointsArray[0]) : null,
                 divisional: pointsArray[1] !== null && pointsArray[1] !== undefined ? parseFloat(pointsArray[1]) : null,
@@ -264,6 +266,7 @@ function Home(){
         <div className="flex justify-center mb-2">
           <ImageWithFallback
             name={player.name}
+            src={skillHeadshot(player)}
             alt={capitalizeName(player.name)}
             className="w-20 h-16 object-contain"
           />

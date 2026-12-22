@@ -2,22 +2,22 @@ import React from 'react';
 
 export const teamSeeds = {
   'AFC': {
-    "Broncos": 1,
-    "Patriots": 2,
+    "Bills": 1,
+    "Broncos": 2,
     "Jaguars": 3,
-    "Steelers": 4,
-    "Texans": 5,
-    "Bills": 6,
-    "Chargers": 7
+    "Bengals": 4,
+    "Chiefs": 5,
+    "Steelers": 6,
+    "Patriots": 7
   },
   'NFC': {
-    "Seahawks": 1,
+    "49ers": 1,
     "Bears": 2,
-    "Eagles": 3,
+    "Giants": 3,
     "Panthers": 4,
-    "Rams": 5,
-    "49ers": 6,
-    "Packers": 7
+    "Lions": 5,
+    "Vikings": 6,
+    "Seahawks": 7
   }
 };
 
