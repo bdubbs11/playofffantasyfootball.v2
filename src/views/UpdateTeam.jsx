@@ -79,6 +79,10 @@ function UpdateTeam() {
   const [saveMessage, setSaveMessage] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetMessage, setResetMessage] = useState('');
+  const [isResettingSeason, setIsResettingSeason] = useState(false);
+  const [isClearingInvites, setIsClearingInvites] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -199,6 +203,56 @@ function UpdateTeam() {
     setTeams([]);
     setPlayers([]);
     setSelected(null);
+    setResetError('');
+    setResetMessage('');
+  };
+
+  const deleteAllRows = async (table) => {
+    const { error } = await supabase.from(table).delete().not('id', 'is', null);
+    if (error) throw error;
+  };
+
+  const resetSeason = async () => {
+    const confirmed = window.confirm(
+      'Reset the season? This deletes every fantasy team, scored player, and possible player. This cannot be undone.'
+    );
+    if (!confirmed) return;
+
+    setIsResettingSeason(true);
+    setResetError('');
+    setResetMessage('');
+    try {
+      await deleteAllRows('fantasy_teams');
+      await deleteAllRows('players');
+      await deleteAllRows('possible_players');
+      setTeams([]);
+      setPlayers([]);
+      setSelected(null);
+      setResetMessage('Season reset. Fantasy teams, scored players, and possible players were cleared.');
+    } catch (error) {
+      setResetError(error.message || 'Could not reset the season.');
+    } finally {
+      setIsResettingSeason(false);
+    }
+  };
+
+  const clearInvitedEmails = async () => {
+    const confirmed = window.confirm(
+      'Clear every invited email? Owners will not be able to enter a team until new invites are added.'
+    );
+    if (!confirmed) return;
+
+    setIsClearingInvites(true);
+    setResetError('');
+    setResetMessage('');
+    try {
+      await deleteAllRows('invited_emails');
+      setResetMessage('Invited emails were cleared.');
+    } catch (error) {
+      setResetError(error.message || 'Could not clear invited emails.');
+    } finally {
+      setIsClearingInvites(false);
+    }
   };
 
   const savePlayer = async (event) => {
@@ -301,6 +355,33 @@ function UpdateTeam() {
         <button type="button" onClick={signOut} className="text-sm text-sky-300 hover:text-sky-100">Sign out</button>
       </div>
       {dataError && <p className="mb-4 text-red-300">{dataError}</p>}
+
+      <div className="mb-8 rounded-lg border border-slate-600 bg-slate-800 p-4">
+        <h2 className="mb-2 text-lg font-semibold text-white">Season reset</h2>
+        <p className="mb-4 text-sm text-slate-300">
+          Use these before starting a new year. Reset season clears teams, scored players, and the draft catalog. Clear invited emails empties the invite list.
+        </p>
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <button
+            type="button"
+            onClick={resetSeason}
+            disabled={isResettingSeason || isClearingInvites}
+            className="rounded-md bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {isResettingSeason ? 'Resetting season...' : 'Reset season'}
+          </button>
+          <button
+            type="button"
+            onClick={clearInvitedEmails}
+            disabled={isResettingSeason || isClearingInvites}
+            className="rounded-md bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+          >
+            {isClearingInvites ? 'Clearing invites...' : 'Clear invited emails'}
+          </button>
+        </div>
+        {resetError && <p className="mt-3 text-sm text-red-300">{resetError}</p>}
+        {resetMessage && <p className="mt-3 text-sm text-emerald-300">{resetMessage}</p>}
+      </div>
 
       <div className="relative mb-8">
         <label htmlFor="player-search" className="mb-2 block text-sm font-semibold uppercase tracking-wide text-slate-300">Search players</label>

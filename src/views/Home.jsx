@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import TeamRow, { ROSTER_SLOTS, standingsGridColumns, ImageWithFallback, skillHeadshot } from '../components/TeamRow';
+import TeamRow, { ROSTER_SLOTS, ROUNDS, standingsGridColumns, ImageWithFallback, skillHeadshot } from '../components/TeamRow';
 import { supabase } from '../lib/supabase';
 
 function Home(){
@@ -240,55 +240,43 @@ function Home(){
       .join(' ');
   };
 
-  // Helper component for mobile player cards
-  const TeamPlayerCard = ({ player, label }) => {
-    const getPlayerBoxClassName = (player) => {
-      const baseClasses = "rounded p-2 text-center";
-      if (player.isEliminated) {
-        return `${baseClasses} bg-black`;
-      }
-      return `${baseClasses} bg-slate-700`;
-    };
+  const playerTotal = (player) => (
+    [player?.points?.wildcard, player?.points?.divisional, player?.points?.conference, player?.points?.superBowl]
+      .filter(value => value !== null && value !== undefined)
+      .reduce((sum, value) => sum + value, 0)
+  );
 
-    const totalPoints = [player.points.wildcard, player.points.divisional, player.points.conference, player.points.superBowl]
-      .filter(p => p !== null && p !== undefined)
-      .reduce((sum, p) => sum + p, 0);
+  const formatScore = (value) => (
+    value !== null && value !== undefined ? value : '-'
+  );
 
-    const scoreLine = (roundLabel, value) => (
-      <div className="text-xs text-slate-300">
-        {roundLabel}: {value !== null && value !== undefined ? value : '-'}
-      </div>
-    );
-
-    const card = (
-      <div className={getPlayerBoxClassName(player)}>
-        <div className="text-xs text-slate-400 mb-1">{label}</div>
-        <div className="flex justify-center mb-2">
-          <ImageWithFallback
-            name={player.name}
-            src={skillHeadshot(player)}
-            alt={capitalizeName(player.name)}
-            className="w-20 h-16 object-contain"
-          />
-        </div>
-        <div className="text-sm text-white font-semibold mb-2">{capitalizeName(player.name)}</div>
-        <div className="space-y-1">
-          {scoreLine('Wildcard', player.points.wildcard)}
-          {scoreLine('Divisional', player.points.divisional)}
-          {scoreLine('Conference', player.points.conference)}
-          {scoreLine('Super Bowl', player.points.superBowl)}
-          <div className="text-xs text-emerald-400 font-semibold mt-1 pt-1 border-t border-slate-600">
-            Total: {totalPoints}
+  const MobilePlayerRow = ({ player, label }) => {
+    const name = capitalizeName(player?.name) || 'Unknown';
+    const row = (
+      <div className={`grid grid-cols-[2.4rem_2.6rem_minmax(0,1fr)_repeat(5,minmax(1.6rem,2.1rem))] items-center gap-x-1 px-1 py-1.5 ${player?.isEliminated ? 'bg-black' : ''}`}>
+        <div className="text-[0.65rem] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
+        <ImageWithFallback
+          name={player?.name}
+          src={skillHeadshot(player)}
+          alt={name}
+          className="h-10 w-10 object-contain object-top"
+        />
+        <div className="min-w-0 truncate text-sm font-semibold text-white">{name}</div>
+        {ROUNDS.map(round => (
+          <div key={round.key} className="text-center text-xs tabular-nums text-slate-300" title={round.title}>
+            {formatScore(player?.points?.[round.key])}
           </div>
+        ))}
+        <div className="text-center text-xs font-semibold tabular-nums text-emerald-400">
+          {playerTotal(player)}
         </div>
       </div>
     );
 
-    if (!player.id) return card;
-
+    if (!player?.id) return row;
     return (
-      <Link to={`/players/${player.id}`} className="block">
-        {card}
+      <Link to={`/players/${player.id}`} className="block hover:bg-slate-700/40">
+        {row}
       </Link>
     );
   };
@@ -354,34 +342,32 @@ function Home(){
               )}
             </div>
 
-            {/* Narrower windows: stacked cards */}
+            {/* Narrower windows: stacked player rows */}
             <div className="space-y-4 xl:hidden">
               {loading ? (
                 <div className="text-white text-center py-8">Loading teams...</div>
               ) : teams.length > 0 ? (
                 teams.map((team) => (
-                  <div key={team.rank} className="bg-slate-800 border border-slate-700 rounded-lg p-4">
-                    <div className="text-center mb-4">
-                      <div className="text-2xl font-bold text-white">#{team.rank}</div>
-                      <div className="text-lg text-white font-semibold">{capitalizeName(team.teamName)}</div>
-                      <div className="text-sm text-slate-400">{capitalizeName(team.ownerName)}</div>
-                      <div className="text-xl font-bold text-emerald-400 mt-2">{team.totalPoints} pts</div>
+                  <div key={team.rank} className="overflow-hidden rounded-lg border border-slate-700 bg-slate-800">
+                    <div className="flex items-baseline justify-between gap-3 border-b border-slate-700 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-sm text-slate-300">#{team.rank} {capitalizeName(team.ownerName)}</div>
+                        <div className="truncate text-base font-semibold text-white">{capitalizeName(team.teamName)}</div>
+                      </div>
+                      <div className="shrink-0 text-base font-semibold tabular-nums text-emerald-400">{team.totalPoints}</div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      {/* Mobile: Show key players in a 2-column grid */}
-                      <TeamPlayerCard player={team.qb1} label="QB1" />
-                      <TeamPlayerCard player={team.qb2} label="QB2" />
-                      <TeamPlayerCard player={team.wr} label="WR" />
-                      <TeamPlayerCard player={team.rb} label="RB" />
-                      <TeamPlayerCard player={team.te} label="TE" />
-                      <TeamPlayerCard player={team.flex1} label="Flex 1" />
-                      <TeamPlayerCard player={team.flex2} label="Flex 2" />
-                      <TeamPlayerCard player={team.flex3} label="Flex 3" />
-                      <TeamPlayerCard player={team.flex4} label="Flex 4" />
-                      <TeamPlayerCard player={team.k} label="K" />
-                      <TeamPlayerCard player={team.def} label="DEF" />
-                      <TeamPlayerCard player={team.sbWinner} label="SB Winner" />
+                    <div className="grid grid-cols-[2.4rem_2.6rem_minmax(0,1fr)_repeat(5,minmax(1.6rem,2.1rem))] items-end gap-x-1 px-1 py-1 text-[0.65rem] uppercase tracking-wide text-slate-400">
+                      <div>Pos</div>
+                      <div></div>
+                      <div>Player</div>
+                      {ROUNDS.map(round => (
+                        <div key={round.key} className="text-center" title={round.title}>{round.label}</div>
+                      ))}
+                      <div className="text-center">Tot</div>
                     </div>
+                    {ROSTER_SLOTS.map(slot => (
+                      <MobilePlayerRow key={slot.key} player={team[slot.key]} label={slot.label} />
+                    ))}
                   </div>
                 ))
               ) : (

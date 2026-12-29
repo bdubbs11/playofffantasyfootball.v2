@@ -44,12 +44,6 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install Chrome
-        if: steps.check_exists.outputs.exists != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
-
       - name: Install dependencies
         if: steps.check_exists.outputs.exists != 'true'
         run: |
